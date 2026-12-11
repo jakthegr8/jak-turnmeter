@@ -1,6 +1,6 @@
 {
   "name": "jak-turnmeter",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Estimates a turn's tokens, time and cost before you send, then shows what it actually took",
   "author": { "name": "Arun Kumar" },
   "license": "MIT",

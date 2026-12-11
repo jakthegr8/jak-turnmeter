@@ -316,9 +316,14 @@ async function toggleHaiku($: EngineInterface) {
   if (isDraft) await askHaiku($, text)
 }
 
-// /model as the person would type it, so the engine's own checks and hooks decide the switch.
+// The desktop app owns its session's model and puts it back at the next message, so there the app
+// is asked through its own tool. With no such tool (the terminal), /model as the person would type it.
 async function useModel($: EngineInterface, f: Family) {
-  await $.command.run({ command: 'model', args: f }).catch(() => $.ui.toast(`Could not switch to ${f}`))
+  const model = `claude-${f}-${VERSION[f].replace('.', '-')}`
+  const app = await $.mcp.call('ccd_session_mgmt', 'set_session_model', { session_id: 'self', model }).catch(() => null)
+  // The app's refusal is shown as it stands: /model is not tried behind it.
+  if (app?.isError) return $.ui.toast(app.content.find(b => b.text)?.text ?? `Could not switch to ${f}`)
+  if (!app) await $.command.run({ command: 'model', args: f }).catch(() => $.ui.toast(`Could not switch to ${f}`))
 }
 
 async function askHaiku($: EngineInterface, text: string) {

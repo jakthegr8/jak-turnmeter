@@ -324,6 +324,19 @@ test('the band follows a model switch, and its Use button asks for the model tha
     return { text: '' }
   })
   on('classic.PostModelSwitch', () => ({}))
+  // The desktop app's own tool for a session's model; null is a session with no app (the terminal).
+  let app: { isError: boolean; text: string } | null = null
+  const asked: unknown[] = []
+  const toasts: string[] = []
+  on('mcp.call', (_, e) => {
+    if (!app) return { deny: `no connected MCP tool "${e.tool}" on a server named "${e.server}"` }
+    asked.push([e.server, e.tool, e.args])
+    return { value: { content: [{ type: 'text', text: app.text }], isError: app.isError } }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   const switchTo = async (to: string) => {
     const from = model
     model = to
@@ -341,6 +354,16 @@ test('the band follows a model switch, and its Use button asks for the model tha
     expect((await band.find({ type: 'Button', key: 'use' }))?.props.label).toBe('Use haiku')
     await $.ui.press({ plugin: 'jak-turnmeter', key: 'use' })
     expect(ran).toEqual(['/model haiku'])
+    // In the desktop app the app is asked instead, by the id its picker lists, and /model is not run.
+    app = { isError: false, text: 'Asked this session for it.' }
+    await $.ui.press({ plugin: 'jak-turnmeter', key: 'use' })
+    expect(asked).toEqual([['ccd_session_mgmt', 'set_session_model', { session_id: 'self', model: 'claude-haiku-5-5' }]])
+    // The app's refusal is shown in its own words, and /model is not tried behind it.
+    app = { isError: true, text: 'This tool does not act on this session.' }
+    await $.ui.press({ plugin: 'jak-turnmeter', key: 'use' })
+    expect([ran, toasts]).toEqual([['/model haiku'], ['This tool does not act on this session.']])
+    app = null
+    asked.length = toasts.length = 0
 
     // The switch itself, from the band or from /model, draws the band again on the new model.
     await switchTo('claude-haiku-5-5')

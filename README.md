@@ -46,7 +46,7 @@ Type a draft and the band fills in. The buttons on the band:
 
 | Button | What it does |
 | --- | --- |
-| Use *model* | Shown when another model fits the task better. Switches the session to it, as `/model` does. |
+| Use *model* | Shown when another model fits the task better. Switches the session to it. |
 | AI estimate | Asks Haiku to size the draft instead of the built-in word rules. Off by default. |
 | Models | Shows the turn priced on each model (details view). |
 | Turns | Opens the pane with every turn of the session. `/turnmeter` does the same. |
@@ -85,8 +85,9 @@ finished turn is the change in the session's cost over that turn, so every cost 
 
 - The cards on the desktop follow the system's light or dark setting, not the app's theme.
 - Prices are built in, so a price change needs a new version of the mod.
-- The Use button runs `/model`. In the terminal, `/model` also saves that model as the default for
-  new sessions.
+- In the desktop app the Use button asks the app to switch the session's model, and the app shows
+  no card to confirm: the press is the ask. In the terminal it runs `/model`, which also saves that
+  model as the default for new sessions.
 
 ## Develop
 
