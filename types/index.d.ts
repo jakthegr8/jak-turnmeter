@@ -78,6 +78,8 @@ declare module 'claude-code' {
       isModelsOpen: boolean
       /** The effort the last main-loop step asked for. */
       effort: string | null
+      /** The model the session last switched to; the band draws again when it changes. */
+      model: string | null
     }
   }
 }

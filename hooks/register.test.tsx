@@ -260,6 +260,49 @@ test('the desktop draws the details as one image, with words on its buttons', as
   await band.unmount()
 })
 
+test('the band follows a model switch, and its Use button asks for the model that fits', async ($, on) => {
+  let model = 'claude-sonnet-5-5'
+  const ran: string[] = []
+  mock.store(on)
+  on('command.register', () => ({ value: { command: 'turnmeter' } }))
+  on('session.model', () => ({ value: model }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd: 0 } } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('command.run', (_, e) => {
+    ran.push(`/${e.command} ${e.args}`)
+    return { text: '' }
+  })
+  on('classic.PostModelSwitch', () => ({}))
+  const switchTo = async (to: string) => {
+    const from = model
+    model = to
+    await $.classic.PostModelSwitch({ from_model: from, to_model: to, requested_model: to, source: 'command', context_tokens: 30000, prompt_cache_warm: true, cache_ttl: '5m', estimated_cache_write_usd: 0, pricing: 'catalog' })
+  }
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    ran.length = 0
+    const band = await $.ui.mount({ ...BAND, surface })
+    await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
+    await $.turn.start({ text: 'fix the login redirect', turnId: 't-' + surface })
+    // An easy task on Sonnet: Haiku fits, and one press asks the engine for it.
+    expect((await band.find({ type: 'Text', text: 'sonnet 5.5' }))?.text).toBe('sonnet 5.5')
+    expect((await band.find({ type: 'Button', key: 'use' }))?.props.label).toBe('Use haiku')
+    await $.ui.press({ plugin: 'jak-turnmeter', key: 'use' })
+    expect(ran).toEqual(['/model haiku'])
+
+    // The switch itself, from the band or from /model, draws the band again on the new model.
+    await switchTo('claude-haiku-5-5')
+    expect((await band.find({ type: 'Text', text: 'haiku 5.5' }))?.text).toBe('haiku 5.5')
+    expect(await band.find({ type: 'Button', key: 'use' })).toBeFalsy()
+    await switchTo('claude-sonnet-5-5')
+    expect((await band.find({ type: 'Text', text: 'sonnet 5.5' }))?.text).toBe('sonnet 5.5')
+    await band.unmount()
+  }
+})
+
 test('the hide button folds the band to the logo and its show button', async ($, on) => {
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('store.get', () => ({ value: undefined }))

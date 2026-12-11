@@ -13,6 +13,13 @@ to take before you send it, and what the last turn really took.
 
 The desktop app draws cards, pills and a range bar. The terminal draws a compact text grid.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/band-dark.png">
+  <img src="docs/band-light.png" width="920" alt="The band above the prompt box in the desktop app: the compact row, and the details view with a next-turn card, a last-turn card and a tile for each model">
+</picture>
+
+<sub>The compact row, and the details view with the models open. Sample numbers.</sub>
+
 ## Install
 
 At the prompt of a terminal session:
@@ -39,13 +46,15 @@ Type a draft and the band fills in. The buttons on the band:
 
 | Button | What it does |
 | --- | --- |
+| Use *model* | Shown when another model fits the task better. Switches the session to it, as `/model` does. |
 | AI estimate | Asks Haiku to size the draft instead of the built-in word rules. Off by default. |
 | Models | Shows the turn priced on each model (details view). |
 | Turns | Opens the pane with every turn of the session. `/turnmeter` does the same. |
 | Details / Compact | Switches between one row and the full cards. |
 | Hide / Show | Folds the band down to its logo. |
 
-Your choice of view, and whether the band is hidden, is kept across sessions.
+Your choice of view, and whether the band is hidden, is kept across sessions. The band follows the
+session's model: change it with `/model` or the model picker and the costs are priced again.
 
 ## How the estimate works
 
@@ -73,6 +82,8 @@ finished turn is the change in the session's cost over that turn, so every cost 
 
 - The cards on the desktop follow the system's light or dark setting, not the app's theme.
 - Prices are built in, so a price change needs a new version of the mod.
+- The Use button runs `/model`. In the terminal, `/model` also saves that model as the default for
+  new sessions.
 
 ## Develop
 

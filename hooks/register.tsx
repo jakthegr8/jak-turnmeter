@@ -18,6 +18,7 @@ const compact = atom({ plugin: 'jak-turnmeter', key: 'isCompact' } as const, tru
 const overOnly = atom({ plugin: 'jak-turnmeter', key: 'isOverOnly' } as const, false)
 const modelsOpen = atom({ plugin: 'jak-turnmeter', key: 'isModelsOpen' } as const, false)
 const effort = atom({ plugin: 'jak-turnmeter', key: 'effort' } as const, null)
+const switched = atom({ plugin: 'jak-turnmeter', key: 'model' } as const, null)
 
 const KINDS: readonly { kind: Kind; re: RegExp; steps: [number, number] }[] = [
   { kind: 'multi-file', re: /\b(build|implement|create|refactor|migrate|feature|add|port)\b/i, steps: [8, 25] },
@@ -310,6 +311,11 @@ async function toggleHaiku($: EngineInterface) {
   if (isDraft) await askHaiku($, text)
 }
 
+// /model as the person would type it, so the engine's own checks and hooks decide the switch.
+async function useModel($: EngineInterface, f: Family) {
+  await $.command.run({ command: 'model', args: f }).catch(() => $.ui.toast(`Could not switch to ${f}`))
+}
+
 async function askHaiku($: EngineInterface, text: string) {
   const mine = ++asks
   await update($, hint, () => 'pending' as const)
@@ -482,6 +488,12 @@ export const register: Register = on => {
     return out
   })
 
+  // The band reads the model when it draws; this write is what makes it draw again after a switch.
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    await update($, switched, () => e.to_model)
+    return next(e)
+  })
+
   on('command.run', { command: 'turnmeter' }, async $ => {
     const { isPlaced } = await $.ui.open({ id: PANE, title: 'Turns' })
     return { text: isPlaced ? 'Turns pane opened.' : table(await read($, turns)) }
@@ -498,9 +510,12 @@ export const register: Register = on => {
     const isCmp = await read($, compact)
     const isModels = await read($, modelsOpen)
     const eff = await read($, effort)
+    await read($, switched)
     const model = await $.session.model()
     const cur = familyOf(model)
     const sug = est && cur ? suggest(est, cur) : null
+    const fit = sug?.fit && sug.fit !== cur ? sug.fit : null
+    const use = fit ? <Button key="use" plain label={`Use ${fit}`} onPress={() => useModel($, fit)} /> : null
     const isDesk = e.surface !== 'terminal'
     // The terminal draws no Svg: it gets the letters in the logo's purple, and the text grid below.
     const logo = isDesk && Svg ? <Svg source={LOGO} alt="AT" width={18} height={18} /> : <Text color="#7F77DD" bold>AT</Text>
@@ -558,6 +573,7 @@ export const register: Register = on => {
             <Text weight="medium">{modelName(model)}</Text>
             {!isCmp && eff ? <Text dimColor>{`· ${eff} effort`}</Text> : null}
             {isCmp && chips.width > 1 ? <Svg source={chips.source} alt={`${est?.level ?? ''} task${sug ? ', ' + sug.text : ''}`} width={chips.width} height={20} /> : null}
+            {use}
             {isCmp ? (
               <Box flexDirection="row" gap={1} flexShrink={1}>
                 <Text dimColor>next</Text>
@@ -596,6 +612,7 @@ export const register: Register = on => {
           {!isCmp && eff ? <Text dimColor>{`· ${eff} effort`}</Text> : null}
           {sug ? pill(sug.text, sug.tone) : null}
           {est ? pill(est.level, LEVEL_COLOR[est.level] ?? 'inactive') : null}
+          {use}
           {isCmp ? (
             <Box flexDirection="row" gap={1} flexShrink={1}>
               <Text dimColor>pre</Text>
