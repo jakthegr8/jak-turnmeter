@@ -1,0 +1,318 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import type { Past } from '../types'
+import { classify, estimate, familyOf, levelOf, modelName, suggest, switchCost } from './register'
+
+const BAND = {
+  plugin: 'jak-turnmeter',
+  component: 'AbovePrompt',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 20,
+    bodyColumns: 80,
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+    rows: [],
+  },
+} as const
+
+const PANE = {
+  plugin: 'jak-turnmeter',
+  component: 'Pane',
+  requestId: 'jak-turnmeter-turns',
+  props: {
+    title: 'Turns',
+    isFocused: false,
+    bodyColumns: 70,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
+
+const USAGE = { input_tokens: 5000, output_tokens: 3000, cache_read_input_tokens: 70000, cache_creation_input_tokens: 7000, model: 'claude-sonnet-5-5' }
+const MIX = { input: 0.003, write: 0.04, read: 0.95, output: 0.007 }
+const turn = (kind: Past['kind'], steps: number, more: Partial<Past> = {}): Past => ({
+  kind,
+  level: 'easy',
+  steps,
+  ctx: 60000,
+  prompt: 10,
+  tokens: steps * 62000,
+  seconds: steps * 2,
+  mix: MIX,
+  at: 1,
+  ...more,
+})
+
+test('a draft shows an estimate; a finished turn shows its actuals and is kept to learn from', async ($, on) => {
+  let usd = 0.1
+  const stored: Record<string, unknown> = {}
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', (_, e) => {
+    stored[e.key] = e.value
+    return { value: { isSet: true, version: 1 } }
+  })
+  on('command.register', () => ({ value: { command: 'turnmeter' } }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('clock.now', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd } } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  on('turn.complete', () => ({ text: 'done', reason: 'answer' }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await band.find({ type: 'Text', text: 'sonnet 5.5' }))?.text).toBe('sonnet 5.5')
+  expect(await band.find({ type: 'Button', key: 'ai' })).toBeTruthy()
+
+  await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'fix the login redirect', turnId: 't1' })
+  // A short small edit is easy: Haiku fits, and on a 30k context the switch is cheap enough to save.
+  expect((await band.find({ type: 'Text', text: 'easy' }))?.text).toBe('easy')
+  expect((await band.find({ type: 'Text', text: /^→ haiku/ }))?.text).toBe('→ haiku −$0.01–0.05')
+  expect((await band.find({ type: 'Text', text: /~\$0\.02–0\.06/ }))?.text).toBe('66–221k ~$0.02–0.06')
+
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'view' })
+  expect((await band.find({ type: 'Text', text: /^post/ }))?.text).toMatch(/^post\s+-/)
+  // 2-6 steps over a 30k context, priced at Sonnet's rates
+  expect((await band.find({ type: 'Text', text: /^pre/ }))?.text).toMatch(/^pre\s+66k–221k\s+~\$0\.02–0\.06\s+16s–2m\s+2–6/)
+
+  for (const index of [0, 1]) for await (const _ of $.turn.step({ turnId: 't1', index, model: 'claude-sonnet-5-5', effort: 'high', messageCount: 1 })) void _
+  usd = 0.35
+  await $.turn.complete({ answer: 'done', durationMs: 42000, isAborted: false, turnId: 't1', reason: 'answer', usage: USAGE })
+
+  expect((await band.find({ type: 'Text', text: /^post/ }))?.text).toMatch(/^post\s+85k\s+~\$0\.25\s+42s\s+2/)
+  expect((await band.find({ type: 'Text', text: ' ✓' }))?.text).toBe(' ✓')
+  expect((await band.find({ type: 'Text', text: /read 70k/ }))?.text).toMatch(/read 70k · write 12k · out 3k/)
+  expect((await band.find({ type: 'Text', text: /high effort/ }))?.text).toBe('· high effort')
+
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'models' })
+  expect((await band.find({ type: 'Text', text: /^● sonnet/ }))?.text).toMatch(/^● sonnet/)
+  expect((await band.find({ type: 'Text', text: 'fits' }))?.text).toBe('fits')
+  await band.unmount()
+
+  // The sample the next estimates learn from: counted steps, the known context, no prompt text.
+  expect(stored.history2).toEqual([
+    { kind: 'small edit', level: 'easy', steps: 2, ctx: 30000, prompt: 6, tokens: 85000, seconds: 42, mix: expect.any(Object), isHour: false, usd: expect.any(Number), at: 1 },
+  ])
+  expect(stored.startCtx).toBeUndefined()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await pane.find({ type: 'Text', text: /turns? ·/ }))?.text).toBe('1 turn · 85k · ~$0.25 · 42s · 100% in range')
+  expect((await pane.find({ type: 'Text', text: /fix the login/ }))?.text).toMatch(/^1\s+fix the login redirect\s+66k–221k\s+85k/)
+  await pane.unmount()
+})
+
+test('a prompt typed over a running turn does not take that turn’s place', async ($, on) => {
+  let usd = 0.1
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: { isSet: true, version: 1 } }))
+  on('command.register', () => ({ value: { command: 'turnmeter' } }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('clock.now', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd } } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: 'done', reason: 'answer' }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'rename the\nhelper', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'rename the\nhelper', turnId: 't1' })
+  usd = 0.9
+  await $.prompt.submit({ text: 'what time is it', wait: false, origin: { kind: 'composer' }, turnId: 't1' })
+  usd = 1.1
+  await $.turn.complete({ answer: 'done', durationMs: 42000, isAborted: false, turnId: 't1', reason: 'answer', usage: USAGE })
+  await $.turn.start({ text: 'what time is it', turnId: 't2' })
+  usd = 1.2
+  await $.turn.complete({ answer: 'done', durationMs: 2000, isAborted: false, turnId: 't2', reason: 'answer', usage: USAGE })
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // The first row keeps its own prompt (on one line) and the whole turn's cost; the second has its own.
+  expect((await pane.find({ type: 'Text', text: /rename the helper/ }))?.text).toMatch(/^1\s+rename the helper\s.*~\$1\.00\s+42s/)
+  expect((await pane.find({ type: 'Text', text: /what time is it/ }))?.text).toMatch(/^2\s+what time is it\s.*~\$0\.10\s+2s/)
+  await pane.unmount()
+})
+
+test('the AI estimate takes over from the word rules, and switching it off drops what Haiku still owes', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  let draft = 'add a comment to the parser'
+  let calls = 0
+  on('command.register', () => ({ value: { command: 'turnmeter' } }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd: 0 } } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.change', (_, e) => ({ text: e.text }))
+  // Haiku answers two seconds after it is asked.
+  on('model.complete', async () => {
+    calls++
+    await clock.sleep(2000)
+    const text = JSON.stringify({ kind: 'multi-file', steps: 20, level: 'difficult' })
+    return { value: { isAnswered: true as const, text, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }
+  })
+  // The kit raises prompt.change, though its typings leave it off a test's $.
+  const box = $.prompt as unknown as { change: (e: { text: string; cursor: number; origin: { kind: 'history' } }) => Promise<unknown> }
+  const type = async (text: string) => {
+    draft = text
+    await box.change({ text, cursor: text.length, origin: { kind: 'history' } })
+    await clock.advance(250)
+  }
+  const line = async (re: RegExp) => (await band.find({ type: 'Text', text: re }))?.text
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'view' })
+  await type(draft)
+  // Off: the word rules call it a small, easy edit.
+  expect(await line(/^pre/)).toMatch(/\b2–6\s*$/)
+  expect(await line(/^AI/)).toBeUndefined()
+
+  // On: Haiku is asked about the draft at once, and the band says so while it thinks.
+  const pressing = $.ui.press({ plugin: 'jak-turnmeter', key: 'ai' })
+  await clock.settle()
+  expect(calls).toBe(1)
+  expect(await line(/^AI/)).toMatch(/^AI\s+thinking…/)
+  await clock.advance(2000)
+  await pressing
+  // Its answer replaces the rules: 20 steps become a 12–30 range, and difficult points to Opus.
+  expect(await line(/^AI/)).toMatch(/^AI\s+multi-file · ~20 steps · difficult/)
+  expect(await line(/^pre/)).toMatch(/\b12–30\s*$/)
+  expect(await line(/^difficult$/)).toBe('difficult')
+  expect(await line(/^→ opus/)).toMatch(/^→ opus \+\$/)
+
+  // A new draft asks again after a second's pause; switched off while Haiku thinks, its answer is dropped.
+  await type('add a comment to the parser and the lexer')
+  // The last answer was about another draft: the rules hold until Haiku answers this one.
+  expect(await line(/^AI/)).toMatch(/^AI\s+thinking…/)
+  expect(await line(/^pre/)).toMatch(/\b2–6\s*$/)
+  await clock.advance(1000)
+  expect(calls).toBe(2)
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'ai' })
+  await clock.advance(2000)
+  expect(await line(/^AI/)).toBeUndefined()
+  expect(await line(/^pre/)).toMatch(/\b2–6\s*$/)
+  expect(await line(/^easy$/)).toBe('easy')
+
+  // Switched off during the pause, the waiting ask never goes out.
+  const pressing2 = $.ui.press({ plugin: 'jak-turnmeter', key: 'ai' })
+  await clock.advance(2000)
+  await pressing2
+  expect(calls).toBe(3)
+  await type('add a comment to the lexer')
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'ai' })
+  await clock.advance(5000)
+  expect(calls).toBe(3)
+  await band.unmount()
+})
+
+test('the desktop draws the details as one image, with words on its buttons', async ($, on) => {
+  let usd = 0.1
+  mock.store(on)
+  on('command.register', () => ({ value: { command: 'turnmeter' } }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('clock.now', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd } } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: 'done', reason: 'answer' }))
+  const image = async (re: RegExp) => (await band.findAll({ type: 'Svg' })).find(x => re.test(String(x.props.alt)))?.props as { alt: string; source: string } | undefined
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'fix the login redirect', turnId: 't1' })
+  // Compact: the two pills are one image, the figures plain text beside it.
+  expect((await image(/task/))?.alt).toBe('easy task, → haiku −$0.01–0.05')
+  expect((await band.find({ type: 'Text', text: /^~\$/ }))?.text).toBe('~$0.02–0.06')
+  expect((await band.find({ type: 'Button', key: 'ai' }))?.props.label).toBe('AI estimate, off')
+  expect((await band.find({ type: 'Button', key: 'view' }))?.props.label).toBe('Details')
+
+  usd = 0.35
+  await $.turn.complete({ answer: 'done', durationMs: 42000, isAborted: false, turnId: 't1', reason: 'answer', usage: USAGE })
+  expect((await band.find({ type: 'Text', text: '✓' }))?.props.color).toBe('success')
+
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'view' })
+  const panel = await image(/^Next turn/)
+  expect(panel?.alt).toBe(
+    'Next turn, from word rules: cost ~$0.02–0.06, tokens 66k–221k, time 16s–2m, steps 2–6. → haiku saves $0.01–0.05, switch costs +<$0.01. ' +
+      'Last turn: cost ~$0.25, tokens 85k, time 42s, steps 1, ✓ in range.',
+  )
+  // The image carries the same words, the verdict and what the turn was estimated at.
+  for (const words of ['NEXT TURN', 'LAST TURN', '>→ haiku saves $0.01–0.05<', '>✓ in range<', '>estimate was 66–221k<', '>read 70k · write 12k · out 3k<'])
+    expect(panel?.source).toContain(words)
+  expect(panel?.source).not.toContain('fable 5.2')
+
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'models' })
+  const withModels = await image(/^Next turn/)
+  expect(withModels?.alt).toMatch(/Models: haiku 5\.5 <\$0\.01, fits, switch \+<\$0\.01; sonnet 5\.5 ~\$0\.02–0\.06, current model; opus 5\.5 /)
+  expect(withModels?.source).toContain('>fable 5.2<')
+  expect((await band.find({ type: 'Button', key: 'view' }))?.props.label).toBe('Compact')
+  await band.unmount()
+})
+
+test('the hide button folds the band to the logo and its show button', async ($, on) => {
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: { isSet: true, version: 1 } }))
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /^pre/ })).toBeTruthy()
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'hide' })
+  expect(await band.find({ type: 'Text', text: /^pre/ })).toBeFalsy()
+  expect(await band.find({ type: 'Button', key: 'show' })).toBeTruthy()
+  await band.unmount()
+})
+
+test('steps are learned from the same kind of turn, and other kinds never shrink them', () => {
+  const big = 'refactor the auth module to use the new session store'
+  const steps = (past: Past[]) => {
+    const e = estimate(big, 60000, past, null)
+    return [e.stepsLo, e.stepsHi]
+  }
+  expect(steps([])).toEqual([8, 25])
+  expect(steps([turn('question', 1), turn('question', 1), turn('question', 1)])).toEqual([8, 25])
+  expect(steps([turn('question', 40), turn('question', 40), turn('question', 40)])).toEqual([8, 48])
+  expect(steps([turn('multi-file', 40), turn('multi-file', 40)])).toEqual([32, 48])
+  // A turn whose starting context was a guess (ctx 0) does not bend the token model.
+  const clean = estimate(big, 60000, [], null).lo
+  expect(estimate(big, 60000, [turn('question', 1, { ctx: 0 }), turn('question', 1, { ctx: 0 })], null).lo).toBe(clean)
+})
+
+test('kind, difficulty and the model named come from the words, read in order', () => {
+  const kinds = (text: string) => [classify(text), levelOf(text, classify(text))]
+  expect(kinds('what is the performance of the build across platforms?')).toEqual(['question', 'easy'])
+  expect(kinds('add a comment to line 5')).toEqual(['small edit', 'easy'])
+  expect(kinds('add a dark mode toggle to the settings page')).toEqual(['multi-file', 'medium'])
+  expect(kinds('refactor the auth module across all files')).toEqual(['multi-file', 'difficult'])
+
+  expect([familyOf('claude-opus-5-5[1m]'), modelName('claude-opus-5-5[1m]')]).toEqual(['opus', 'opus 5.5'])
+  expect([familyOf('sonnet'), modelName('sonnet')]).toEqual(['sonnet', 'sonnet'])
+  expect([familyOf('claude-mythos-5-2'), modelName('claude-mythos-5-2')]).toEqual(['fable', 'mythos 5.2'])
+  // A version the table does not price gets no price, and a date is not read as a version.
+  expect([familyOf('claude-fable-5-1'), modelName('claude-fable-5-1')]).toEqual([undefined, 'fable 5.1'])
+  expect([familyOf('claude-sonnet-4-20250514'), modelName('claude-sonnet-4-20250514')]).toEqual([undefined, 'sonnet 4'])
+  expect([familyOf('claude-3-5-sonnet-20241022'), modelName('claude-3-5-sonnet-20241022')]).toEqual([undefined, '3-5-sonnet-20241022'])
+})
+
+test('the suggestion counts the switch, and a 1-hour cache makes a switch cost more', () => {
+  const ask = 'what does this function return'
+  expect(suggest(estimate(ask, 20000, [], null), 'sonnet').text).toBe('→ haiku −$0.003–0.02')
+  expect(suggest(estimate(ask, 20000, [], null), 'haiku').text).toBe('✓ fits')
+  expect(suggest(estimate(ask, 300000, [], null), 'sonnet').text).toBe('stay · switch costs more')
+  expect(suggest(estimate('refactor the auth module', 60000, [], null), 'haiku').text).toMatch(/^→ opus \+\$\d+\.\d\d–\d+\.\d\d$/)
+  expect(suggest(estimate('refactor the auth module', 60000, [], null), 'fable').text).toBe('✓ fits')
+
+  const short = estimate(ask, 300000, [turn('question', 1)], null)
+  const hour = estimate(ask, 300000, [turn('question', 1, { isHour: true })], null)
+  expect([short.writeX, hour.writeX]).toEqual([1.25, 2])
+  expect([switchCost(short, 'fable').toFixed(2), switchCost(hour, 'fable').toFixed(2)]).toEqual(['2.94', '4.74'])
+})
