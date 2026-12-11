@@ -38,6 +38,13 @@ const STYLE =
   '.success{fill:#8FD3A5}.warning{fill:#EDBB77}.error{fill:#F4A39B}.inactive{fill:#C2C0B6}' +
   '.success-b{fill:#7FC797;fill-opacity:.16}.warning-b{fill:#E7B067;fill-opacity:.16}.error-b{fill:#F2958C;fill-opacity:.16}.inactive-b{fill:#FAF9F5;fill-opacity:.08}' +
   '.on{fill:#AFA9EC}.on+.knob{fill:#26215C}}'
+// The Next turn card's glow: it plays once each time the image is drawn anew. It rests at nothing, so a
+// viewer who asked for less motion sees no glow.
+const GLOW =
+  '.glow{opacity:0;animation:glow 1.4s ease-out}.gh{fill:none;stroke:#534AB7;stroke-width:10}.ge{fill:none;stroke:#534AB7;stroke-opacity:.7}' +
+  '@keyframes glow{0%,100%{opacity:0}12%{opacity:1}}' +
+  '@media (prefers-reduced-motion:reduce){.glow{animation:none}}' +
+  '@media (prefers-color-scheme:dark){.gh,.ge{stroke:#AFA9EC}}'
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const r1 = (n: number) => Math.round(n * 10) / 10
@@ -54,8 +61,8 @@ export const fit = (s: string, size: number, max: number) => {
   while (out.length > 1 && widthOf(out + '…', size) > max) out = out.slice(0, -1)
   return out.trimEnd() + '…'
 }
-const doc = (w: number, h: number, body: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="${r1(w)}" height="${h}" viewBox="0 0 ${r1(w)} ${h}"><style>${STYLE}</style>${body}</svg>`
+const doc = (w: number, h: number, body: string, style = '') =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${r1(w)}" height="${h}" viewBox="0 0 ${r1(w)} ${h}"><style>${STYLE}${style}</style>${body}</svg>`
 const text = (cls: string, x: number, y: number, s: string, more = '') => `<text class="${cls}" x="${r1(x)}" y="${y}"${more}>${esc(s)}</text>`
 // textLength holds the words to the width the pill was drawn for, whatever font the system picks.
 const pill = (x: number, y: number, chip: Chip, isRight = false) => {
@@ -65,7 +72,7 @@ const pill = (x: number, y: number, chip: Chip, isRight = false) => {
   return { w, svg: `<rect class="${chip.tone}-b" x="${r1(left)}" y="${y}" width="${w}" height="20" rx="10"/>` + text(`p ${chip.tone}`, left + 8, y + 14, chip.text, ` textLength="${tw}"`) }
 }
 
-function card(x: number, w: number, title: string, meta: string, right: Chip | undefined, stats: Stats, foot: (left: number, right: number) => string) {
+function card(x: number, w: number, title: string, meta: string, right: Chip | undefined, stats: Stats, foot: (left: number, right: number) => string, under = '') {
   const left = x + 12
   const end = x + w - 12
   const tw = Math.round(widthOf(title, 11, true) + title.length * 0.66)
@@ -80,6 +87,7 @@ function card(x: number, w: number, title: string, meta: string, right: Chip | u
   })
   return (
     `<rect class="card" x="${r1(x)}" y="0" width="${r1(w)}" height="${CARD_H}" rx="8"/>` +
+    under +
     text('e m', left, 23, title, ` textLength="${tw}"`) +
     text('s m', metaX, 23, fit(meta, 12, end - (p.w ? p.w + 8 : 0) - metaX)) +
     p.svg +
@@ -88,13 +96,19 @@ function card(x: number, w: number, title: string, meta: string, right: Chip | u
   )
 }
 
-function cards(c: Cards) {
+function cards(c: Cards, isGlow: boolean) {
   const w = (W - GAP) / 2
+  // A soft band inside the card's edge and a line on it, cut to the card: the image ends at the card's side.
+  const glow = isGlow
+    ? `<clipPath id="nc"><rect width="${r1(w)}" height="${CARD_H}" rx="8"/></clipPath><filter id="nb"><feGaussianBlur stdDeviation="4"/></filter>` +
+      `<g class="glow" clip-path="url(#nc)"><rect class="gh" filter="url(#nb)" width="${r1(w)}" height="${CARD_H}" rx="8"/>` +
+      `<rect class="ge" x="0.5" y="0.5" width="${r1(w - 1)}" height="${CARD_H - 1}" rx="7.5"/></g>`
+    : ''
   const next = card(0, w, 'NEXT TURN', c.next.source, c.next.level, c.next.stats, (left, end) => {
     const p = c.next.advice ? pill(left, 77, c.next.advice) : { w: 0, svg: '' }
     const x = left + (p.w ? p.w + 8 : 0)
     return p.svg + text('s m', x, 91, fit(c.next.note, 12, end - x))
-  })
+  }, glow)
   const last = card(w + GAP, w, 'LAST TURN', c.last.split, c.last.verdict, c.last.stats, (left, end) => {
     const b = c.last.bar
     const track = 132
@@ -137,9 +151,9 @@ function tiles(list: Tile[], top: number) {
     .join('')
 }
 
-/** The details: the next-turn and last-turn cards, and under them a tile per model when asked for. */
-export const panelSvg = (c: Cards, models?: Tile[]) =>
-  doc(W, CARD_H + (models ? GAP + TILE_H : 0), cards(c) + (models ? tiles(models, CARD_H + GAP) : ''))
+/** The details: the next-turn and last-turn cards, and under them a tile per model when asked for. With isGlow the next-turn card glows once. */
+export const panelSvg = (c: Cards, models?: Tile[], isGlow = false) =>
+  doc(W, CARD_H + (models ? GAP + TILE_H : 0), cards(c, isGlow) + (models ? tiles(models, CARD_H + GAP) : ''), isGlow ? GLOW : '')
 
 /** The compact row's pills, side by side; the width is what the row must leave them. */
 export function pillsSvg(chips: Chip[]): { source: string; width: number } {

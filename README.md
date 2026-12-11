@@ -56,6 +56,9 @@ Type a draft and the band fills in. The buttons on the band:
 Your choice of view, and whether the band is hidden, is kept across sessions. The band follows the
 session's model: change it with `/model` or the model picker and the costs are priced again.
 
+In the desktop app's details view, the Next turn card glows for a moment when its figures change. If
+your system asks for less motion, it does not.
+
 ## How the estimate works
 
 1. The draft's words place it in one of four kinds: question, small edit, multi-file or

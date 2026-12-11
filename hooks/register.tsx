@@ -265,6 +265,11 @@ let meta: string | undefined
 let asks = 0
 let timer: { cancel: () => void } | undefined
 let draftTimer: { cancel: () => void } | undefined
+// The Next turn figures the desktop last drew, and whether their card still glows from the last change.
+const GLOW_MS = 1500
+let shown: string | undefined
+let isGlowing = false
+let glowTimer: { cancel: () => void } | undefined
 
 async function loadPast($: EngineInterface) {
   if (past) return past
@@ -554,6 +559,18 @@ export const register: Register = on => {
           est: act && lastEst && act.isJudged ? `estimate was ${kspan(lastEst.lo, lastEst.hi)}` : '',
         },
       }
+      // The card glows when its figures change: not on the first draw, and not when the draft is cleared.
+      const figures = est ? cards.next.stats.join(' ') : ''
+      if (shown !== undefined && figures && figures !== shown) {
+        isGlowing = true
+        glowTimer?.cancel()
+        // Drawn again without the glow once it has played: an image shown anew later must not replay it.
+        glowTimer = $.clock.after(GLOW_MS, () => {
+          isGlowing = false
+          void $.ui.invalidate('ui.render')
+        })
+      }
+      shown = figures
       const top = est ? Math.max(...FAMILIES.map(f => costRange(est, f)[1])) || 1 : 1
       const tiles: Tile[] | undefined =
         isModels && est
@@ -595,7 +612,7 @@ export const register: Register = on => {
             <Button key="view" plain dimColor label={isCmp ? 'Details' : 'Compact'} onPress={() => toggleCompact($)} />
             <Button key="hide" plain dimColor label="Hide" onPress={() => toggleHidden($)} />
           </Box>
-          {!isCmp ? <Svg source={panelSvg(cards, tiles)} alt={alt} /> : null}
+          {!isCmp ? <Svg source={panelSvg(cards, tiles, isGlowing)} alt={alt} /> : null}
         </Box>
       )
     }

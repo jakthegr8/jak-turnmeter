@@ -260,6 +260,55 @@ test('the desktop draws the details as one image, with words on its buttons', as
   await band.unmount()
 })
 
+test('the Next turn card glows for a moment when its figures change, and only then', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  let draft = 'add a comment to the parser'
+  on('command.register', () => ({ value: { command: 'turnmeter' } }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd: 0 } } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.change', (_, e) => ({ text: e.text }))
+  // The kit raises prompt.change, though its typings leave it off a test's $.
+  const box = $.prompt as unknown as { change: (e: { text: string; cursor: number; origin: { kind: 'history' } }) => Promise<unknown> }
+  const type = async (text: string) => {
+    draft = text
+    await box.change({ text, cursor: text.length, origin: { kind: 'history' } })
+    await clock.advance(250)
+  }
+  const panel = async () => String((await band.findAll({ type: 'Svg' })).find(x => /^Next turn/.test(String(x.props.alt)))?.props.source)
+  const steps = async () => /steps ([^.]+)\./.exec(String((await band.findAll({ type: 'Svg' })).find(x => /^Next turn/.test(String(x.props.alt)))?.props.alt))?.[1]
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'view' })
+  // Nothing typed: no figures, so nothing to glow.
+  expect(await panel()).toContain('NEXT TURN')
+  expect(await panel()).not.toContain('class="glow"')
+
+  // The first figures glow, for a second and a half.
+  await type(draft)
+  expect(await steps()).toBe('2–6')
+  expect(await panel()).toContain('class="glow"')
+  expect(await panel()).toContain('@keyframes glow')
+  await clock.advance(1500)
+  expect(await panel()).not.toContain('class="glow"')
+
+  // Drawn again with the same figures, the card stays as it is.
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'models' })
+  expect(await panel()).toContain('>fable 5.2<')
+  expect(await panel()).not.toContain('class="glow"')
+
+  // Other figures glow again.
+  await type('refactor the auth module across all files')
+  expect(await steps()).not.toBe('2–6')
+  expect(await panel()).toContain('class="glow"')
+  await clock.advance(1500)
+  expect(await panel()).not.toContain('class="glow"')
+  await band.unmount()
+})
+
 test('the band follows a model switch, and its Use button asks for the model that fits', async ($, on) => {
   let model = 'claude-sonnet-5-5'
   const ran: string[] = []
