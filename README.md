@@ -11,9 +11,9 @@ to take before you send it, and what the last turn really took.
 - **Models:** the same turn priced on Haiku, Sonnet, Opus and Fable, side by side.
 - **Turns pane:** every turn of the session, estimate against actual.
 
-[![An 18-second overview: the estimate before you send, the same turn priced on four models, and what the turn really took](docs/overview.gif)](docs/overview.mp4)
+[![A 28-second overview told as a taxi ride: the fare before you go, a smaller taxi for a short trip, and the real fare at the end](docs/overview.gif)](docs/overview.mp4)
 
-*The 18-second version, with sample numbers. Click it for the full-quality video (no sound).*
+*The 28-second version, with sample numbers. Click it for the video with sound. Music: Sascha Ende, [ende.app](https://ende.app/en), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
 
 The desktop app draws cards, pills and a range bar. The terminal draws a compact text grid.
 
