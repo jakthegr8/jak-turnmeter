@@ -1,6 +1,6 @@
 {
   "name": "jak-turnmeter",
   "owner": { "name": "Arun Kumar" },
-  "metadata": { "description": "JAK Turnmeter: a turn's tokens, time and cost, estimated before you send and measured after" },
+  "metadata": { "description": "AKJ Turnmeter: a turn's tokens, time and cost, estimated before you send and measured after" },
   "plugins": [{ "name": "jak-turnmeter", "source": "./" }]
 }

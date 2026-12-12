@@ -1,4 +1,4 @@
-# JAK Turnmeter
+# AKJ Turnmeter
 
 A mod for Claude Code. It adds a band above the prompt box that shows what your next turn is likely
 to take before you send it, and what the last turn really took.
