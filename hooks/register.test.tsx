@@ -32,6 +32,15 @@ const PANE = {
   },
 } as const
 
+// The kit raises prompt.change, though its typings leave it off a test's $.
+type Box = { change: (e: { text: string; cursor: number; origin: { kind: 'history' | 'clear' } }) => Promise<unknown> }
+/** Puts a draft in the box as a recall does, or empties it as a clear does, and waits out the typing pause. */
+const put = async ($: { prompt: unknown }, clock: { advance: (ms: number) => Promise<unknown> }, text: string) => {
+  await ($.prompt as Box).change({ text, cursor: text.length, origin: { kind: text ? 'history' : 'clear' } })
+  await clock.advance(250)
+}
+const NONE = /^pre\s+-\s+-\s+-\s+-\s*$/
+
 const USAGE = { input_tokens: 5000, output_tokens: 3000, cache_read_input_tokens: 70000, cache_creation_input_tokens: 7000, model: 'claude-sonnet-5-5' }
 const MIX = { input: 0.003, write: 0.04, read: 0.95, output: 0.007 }
 const turn = (kind: Past['kind'], steps: number, more: Partial<Past> = {}): Past => ({
@@ -48,6 +57,7 @@ const turn = (kind: Past['kind'], steps: number, more: Partial<Past> = {}): Past
 })
 
 test('a draft shows an estimate; a finished turn shows its actuals and is kept to learn from', async ($, on) => {
+  const clock = mock.clock(on)
   let usd = 0.1
   const stored: Record<string, unknown> = {}
   on('store.get', () => ({ value: undefined }))
@@ -57,9 +67,9 @@ test('a draft shows an estimate; a finished turn shows its actuals and is kept t
   })
   on('command.register', () => ({ value: { command: 'turnmeter' } }))
   on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
-  on('clock.now', () => ({ value: 1 }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd } } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.change', (_, e) => ({ text: e.text }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.step', async function* (_, e) {
@@ -72,8 +82,7 @@ test('a draft shows an estimate; a finished turn shows its actuals and is kept t
   expect((await band.find({ type: 'Text', text: 'sonnet 5.5' }))?.text).toBe('sonnet 5.5')
   expect(await band.find({ type: 'Button', key: 'ai' })).toBeTruthy()
 
-  await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
-  await $.turn.start({ text: 'fix the login redirect', turnId: 't1' })
+  await put($, clock, 'fix the login redirect')
   // A short small edit is easy: Haiku fits, and on a 30k context the switch is cheap enough to save.
   expect((await band.find({ type: 'Text', text: 'easy' }))?.text).toBe('easy')
   expect((await band.find({ type: 'Text', text: /^→ haiku/ }))?.text).toBe('→ haiku −$0.01–0.05')
@@ -84,6 +93,10 @@ test('a draft shows an estimate; a finished turn shows its actuals and is kept t
   // 2-6 steps over a 30k context, priced at Sonnet's rates
   expect((await band.find({ type: 'Text', text: /^pre/ }))?.text).toMatch(/^pre\s+66k–221k\s+~\$0\.02–0\.06\s+16s–2m\s+2–6/)
 
+  // Sent, the prompt leaves the box: the band has no next turn, and the turn keeps the estimate it was sent with.
+  await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'fix the login redirect', turnId: 't1' })
+  expect((await band.find({ type: 'Text', text: /^pre/ }))?.text).toMatch(NONE)
   for (const index of [0, 1]) for await (const _ of $.turn.step({ turnId: 't1', index, model: 'claude-sonnet-5-5', effort: 'high', messageCount: 1 })) void _
   usd = 0.35
   await $.turn.complete({ answer: 'done', durationMs: 42000, isAborted: false, turnId: 't1', reason: 'answer', usage: USAGE })
@@ -93,6 +106,8 @@ test('a draft shows an estimate; a finished turn shows its actuals and is kept t
   expect((await band.find({ type: 'Text', text: /read 70k/ }))?.text).toMatch(/read 70k · write 12k · out 3k/)
   expect((await band.find({ type: 'Text', text: /high effort/ }))?.text).toBe('· high effort')
 
+  // The models are priced for a draft.
+  await put($, clock, 'fix the login redirect')
   await $.ui.press({ plugin: 'jak-turnmeter', key: 'models' })
   expect((await band.find({ type: 'Text', text: /^● sonnet/ }))?.text).toMatch(/^● sonnet/)
   expect((await band.find({ type: 'Text', text: 'fits' }))?.text).toBe('fits')
@@ -100,7 +115,7 @@ test('a draft shows an estimate; a finished turn shows its actuals and is kept t
 
   // The sample the next estimates learn from: counted steps, the known context, no prompt text.
   expect(stored.history2).toEqual([
-    { kind: 'small edit', level: 'easy', steps: 2, ctx: 30000, prompt: 6, tokens: 85000, seconds: 42, mix: expect.any(Object), isHour: false, usd: expect.any(Number), at: 1 },
+    { kind: 'small edit', level: 'easy', steps: 2, ctx: 30000, prompt: 6, tokens: 85000, seconds: 42, mix: expect.any(Object), isHour: false, usd: expect.any(Number), at: expect.any(Number) },
   ])
   expect(stored.startCtx).toBeUndefined()
 
@@ -215,13 +230,14 @@ test('the AI estimate takes over from the word rules, and switching it off drops
 })
 
 test('the desktop draws the details as one image, with words on its buttons', async ($, on) => {
+  const clock = mock.clock(on)
   let usd = 0.1
   mock.store(on)
   on('command.register', () => ({ value: { command: 'turnmeter' } }))
   on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
-  on('clock.now', () => ({ value: 1 }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd } } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.change', (_, e) => ({ text: e.text }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'done', reason: 'answer' }))
@@ -229,19 +245,24 @@ test('the desktop draws the details as one image, with words on its buttons', as
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
-  await $.turn.start({ text: 'fix the login redirect', turnId: 't1' })
+  await put($, clock, 'fix the login redirect')
   // Compact: the two pills are one image, the figures plain text beside it.
   expect((await image(/task/))?.alt).toBe('easy task, → haiku −$0.01–0.05')
   expect((await band.find({ type: 'Text', text: /^~\$/ }))?.text).toBe('~$0.02–0.06')
   expect((await band.find({ type: 'Button', key: 'ai' }))?.props.label).toBe('AI estimate, off')
   expect((await band.find({ type: 'Button', key: 'view' }))?.props.label).toBe('Details')
 
+  // Sent, the prompt leaves the box: the row asks for a draft again.
+  await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
+  await $.turn.start({ text: 'fix the login redirect', turnId: 't1' })
+  expect((await band.find({ type: 'Text', text: 'type a draft' }))?.text).toBe('type a draft')
   usd = 0.35
   await $.turn.complete({ answer: 'done', durationMs: 42000, isAborted: false, turnId: 't1', reason: 'answer', usage: USAGE })
   expect((await band.find({ type: 'Text', text: '✓' }))?.props.color).toBe('success')
 
   await $.ui.press({ plugin: 'jak-turnmeter', key: 'view' })
+  expect((await image(/^Next turn/))?.alt).toMatch(/^Next turn, type a draft to see an estimate: cost -, tokens -, time -, steps -\. Last turn: cost ~\$0\.25/)
+  await put($, clock, 'fix the login redirect')
   const panel = await image(/^Next turn/)
   expect(panel?.alt).toBe(
     'Next turn, from word rules: cost ~$0.02–0.06, tokens 66k–221k, time 16s–2m, steps 2–6. → haiku saves $0.01–0.05, switch costs +<$0.01. ' +
@@ -310,6 +331,7 @@ test('the Next turn card glows for a moment when its figures change, and only th
 })
 
 test('the band follows a model switch, and its Use button asks for the model that fits', async ($, on) => {
+  const clock = mock.clock(on)
   let model = 'claude-sonnet-5-5'
   const ran: string[] = []
   mock.store(on)
@@ -317,8 +339,7 @@ test('the band follows a model switch, and its Use button asks for the model tha
   on('session.model', () => ({ value: model }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd: 0 } } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
-  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('prompt.change', (_, e) => ({ text: e.text }))
   on('command.run', (_, e) => {
     ran.push(`/${e.command} ${e.args}`)
     return { text: '' }
@@ -347,8 +368,7 @@ test('the band follows a model switch, and its Use button asks for the model tha
   for (const surface of ['terminal', 'desktop'] as const) {
     ran.length = 0
     const band = await $.ui.mount({ ...BAND, surface })
-    await $.prompt.submit({ text: 'fix the login redirect', wait: false, origin: { kind: 'composer' } })
-    await $.turn.start({ text: 'fix the login redirect', turnId: 't-' + surface })
+    await put($, clock, 'fix the login redirect')
     // An easy task on Sonnet: Haiku fits, and one press asks the engine for it.
     expect((await band.find({ type: 'Text', text: 'sonnet 5.5' }))?.text).toBe('sonnet 5.5')
     expect((await band.find({ type: 'Button', key: 'use' }))?.props.label).toBe('Use haiku')
@@ -373,6 +393,110 @@ test('the band follows a model switch, and its Use button asks for the model tha
     expect((await band.find({ type: 'Text', text: 'sonnet 5.5' }))?.text).toBe('sonnet 5.5')
     await band.unmount()
   }
+})
+
+test('an emptied prompt box has no next turn, and the band shows what it waits on', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  let draft = ''
+  let calls = 0
+  on('command.register', () => ({ value: { command: 'turnmeter' } }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 30000, window: 200000 }, rateLimits: [], cost: { usd: 0 } } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.change', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: 'done', reason: 'answer' }))
+  // Haiku answers two seconds after it is asked.
+  on('model.complete', async () => {
+    calls++
+    await clock.sleep(2000)
+    const text = JSON.stringify({ kind: 'multi-file', steps: 20, level: 'difficult' })
+    return { value: { isAnswered: true as const, text, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }
+  })
+  const type = async (text: string) => {
+    draft = text
+    await put($, clock, text)
+  }
+  const line = async (re: RegExp) => (await band.find({ type: 'Text', text: re }))?.text
+  const waits = async () => (await band.find({ type: 'Progress' }))?.props.label
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await $.ui.press({ plugin: 'jak-turnmeter', key: 'view' })
+  await type('fix the login redirect')
+  expect(await line(/^pre/)).toMatch(/\b2–6\s*$/)
+  expect(await waits()).toBeUndefined()
+
+  // Emptied, the box has no next turn; a slash command is none either.
+  await type('')
+  expect(await line(/^pre/)).toMatch(NONE)
+  expect(await line(/^easy$/)).toBeUndefined()
+  await type('fix the login redirect')
+  expect(await line(/^pre/)).toMatch(/\b2–6\s*$/)
+  await type('/model haiku')
+  expect(await line(/^pre/)).toMatch(NONE)
+
+  // Emptied inside the typing pause, the draft's estimate never shows.
+  await ($.prompt as unknown as Box).change({ text: 'fix the login redirect', cursor: 22, origin: { kind: 'history' } })
+  await type('')
+  expect(await line(/^pre/)).toMatch(NONE)
+
+  // A prompt another plugin sends leaves the person's draft, and its estimate, where they are.
+  await type('fix the login redirect')
+  await $.prompt.submit({ text: 'run the nightly check', wait: false, origin: { kind: 'plugin', name: 'other' } })
+  expect(await line(/^pre/)).toMatch(/\b2–6\s*$/)
+
+  // With the AI estimate on, the band shows it is waiting while Haiku thinks, and not after.
+  const pressing = $.ui.press({ plugin: 'jak-turnmeter', key: 'ai' })
+  await clock.settle()
+  expect(await waits()).toBe('estimating')
+  await clock.advance(2000)
+  await pressing
+  expect(await waits()).toBeUndefined()
+  expect(await line(/^pre/)).toMatch(/\b12–30\s*$/)
+
+  // Emptied while Haiku thinks: the wait ends with the draft, and the late answer brings nothing back.
+  await type('fix the logout redirect')
+  await clock.advance(1000)
+  expect([calls, await waits()]).toEqual([2, 'estimating'])
+  await type('')
+  expect(await waits()).toBeUndefined()
+  await clock.advance(2000)
+  expect(await line(/^pre/)).toMatch(NONE)
+  expect(await line(/^AI/)).toMatch(/^AI\s+waiting for a draft/)
+
+  // Emptied before Haiku is asked, the ask never goes out.
+  await type('fix the signup redirect')
+  await type('')
+  await clock.advance(5000)
+  expect(calls).toBe(2)
+
+  // Sent, the prompt leaves the box, and the turn is judged by the estimate Haiku's answer gave it.
+  await type('fix the login redirect')
+  await clock.advance(3000)
+  expect([calls, await line(/^pre/)]).toEqual([3, expect.stringMatching(/\b12–30\s*$/)])
+  await $.prompt.submit({ text: draft, wait: false, origin: { kind: 'composer' } })
+  expect(await line(/^pre/)).toMatch(NONE)
+  await type('')
+  await $.turn.start({ text: 'fix the login redirect', turnId: 't1' })
+  await $.turn.complete({ answer: 'done', durationMs: 42000, isAborted: false, turnId: 't1', reason: 'answer', usage: USAGE })
+  await band.unmount()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await pane.find({ type: 'Text', text: /fix the login/ }))?.text).toMatch(/^1\s+fix the login redirect\s+514k–1\.8M\s+85k/)
+  await pane.unmount()
+
+  // While a turn runs the band says so: the terminal with its spinner, the desktop with a turning arc and the words.
+  const props = { ...BAND.props, isWorking: true }
+  const term = await $.ui.mount({ ...BAND, props, surface: 'terminal' })
+  expect((await term.find({ type: 'Progress' }))?.props.label).toBe('turn running')
+  await term.unmount()
+  const desk = await $.ui.mount({ ...BAND, props, surface: 'desktop' })
+  expect((await desk.find({ type: 'Text', text: 'turn running' }))?.text).toBe('turn running')
+  expect(String((await desk.findAll({ type: 'Svg' })).find(x => x.props.alt === 'loading')?.props.source)).toContain('@keyframes spin')
+  await desk.unmount()
 })
 
 test('the hide button folds the band to the logo and its show button', async ($, on) => {

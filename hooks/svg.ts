@@ -168,5 +168,13 @@ export function pillsSvg(chips: Chip[]): { source: string; width: number } {
   return { source: doc(width, 20, body), width }
 }
 
+// The loading mark: an arc that turns on a ring. It rests as a still arc for a viewer who asked for less motion.
+const SPIN =
+  '.sr,.sa{fill:none;stroke-width:2}.sr{stroke:#141413;stroke-opacity:.15}.sa{stroke:#534AB7;stroke-linecap:round;transform-origin:7px 7px;animation:spin .9s linear infinite}' +
+  '@keyframes spin{to{transform:rotate(360deg)}}' +
+  '@media (prefers-reduced-motion:reduce){.sa{animation:none}}' +
+  '@media (prefers-color-scheme:dark){.sr{stroke:#FAF9F5;stroke-opacity:.2}.sa{stroke:#AFA9EC}}'
+export const spinnerSvg = doc(14, 14, '<circle class="sr" cx="7" cy="7" r="5"/><path class="sa" d="M7 2a5 5 0 0 1 5 5"/>', SPIN)
+
 export const switchSvg = (isOn: boolean) =>
   doc(24, 14, `<rect class="${isOn ? 'on' : 'off'}" width="24" height="14" rx="7"/><circle class="knob" cx="${isOn ? 17 : 7}" cy="7" r="5"/>`)

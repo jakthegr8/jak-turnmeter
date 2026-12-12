@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { ElementConstructor, EngineInterface, Register, SvgProps } from 'claude-code'
 
 import type { Actual, Estimate, Family, Hint, Kind, Level, Mix, Past, TurnRow } from '../types'
-import { panelSvg, pillsSvg, switchSvg } from './svg'
+import { panelSvg, pillsSvg, spinnerSvg, switchSvg } from './svg'
 import type { Cards, Chip, Tile, Tone } from './svg'
 
 const PANE = 'jak-turnmeter-turns'
@@ -265,6 +265,8 @@ let meta: string | undefined
 let asks = 0
 let timer: { cancel: () => void } | undefined
 let draftTimer: { cancel: () => void } | undefined
+// Every change of the box takes a new number: work begun for an older draft is dropped when it lands.
+let drafts = 0
 // The Next turn figures the desktop last drew, and whether their card still glows from the last change.
 const GLOW_MS = 1500
 let shown: string | undefined
@@ -278,12 +280,26 @@ async function loadPast($: EngineInterface) {
   return past
 }
 
-async function refresh($: EngineInterface, text: string) {
+async function estimateOf($: EngineInterface, text: string) {
   // Read again each time: a compaction moves it between turns.
   ctx = (await $.session.usage()).context.tokens || ctx
   const hn = await read($, hint)
-  const est = estimate(text, ctx ?? startCtx, await loadPast($), hn && hn !== 'pending' ? hn : null)
-  await update($, pre, () => est)
+  return estimate(text, ctx ?? startCtx, await loadPast($), hn && hn !== 'pending' ? hn : null)
+}
+
+/** mine: the draft the estimate is for; the box as it stands when not given. */
+async function refresh($: EngineInterface, text: string, mine = drafts) {
+  const est = await estimateOf($, text)
+  if (mine === drafts) await update($, pre, () => est)
+}
+
+// An empty box has no next turn: its estimate goes, and so does a wait on Haiku. An answer Haiku
+// already gave stays: a submit empties the box too, and the turn it starts is estimated with it.
+async function clearDraft($: EngineInterface) {
+  drafts++
+  timer?.cancel()
+  draftTimer?.cancel()
+  await Promise.all([update($, pre, () => null), update($, hint, h => (h === 'pending' ? null : h))])
 }
 
 async function toggleHidden($: EngineInterface) {
@@ -362,20 +378,24 @@ async function askHaiku($: EngineInterface, text: string) {
   if (!isStale) await refresh($, text)
 }
 
-async function onDraft($: EngineInterface, text: string) {
+async function onDraft($: EngineInterface, text: string, mine: number) {
   const isOn = await read($, haikuOn)
+  if (mine !== drafts) return
   // An answer about the last draft says nothing about this one: the word rules hold until Haiku answers again.
   if (isOn) await update($, hint, () => 'pending' as const)
-  await refresh($, text)
-  timer?.cancel()
-  if (isOn) timer = $.clock.after(1000, () => void askHaiku($, text))
+  await refresh($, text, mine)
+  if (isOn && mine === drafts) timer = $.clock.after(1000, () => void askHaiku($, text))
 }
 
 // Typing never waits on the estimate: it runs 250ms after the last change.
 function draftChanged($: EngineInterface, text: string) {
-  draftTimer?.cancel()
   // A slash command is not a task to estimate.
-  if (text && !text.startsWith('/')) draftTimer = $.clock.after(250, () => void onDraft($, text))
+  if (!text || text.startsWith('/')) return void clearDraft($)
+  const mine = ++drafts
+  // Haiku is asked about the draft the person stopped on, not one they have typed past.
+  timer?.cancel()
+  draftTimer?.cancel()
+  draftTimer = $.clock.after(250, () => void onDraft($, text, mine))
 }
 
 export const register: Register = on => {
@@ -408,10 +428,8 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const text = e.text.trim()
     if (e.isMeta) meta = text
-    else if (text) {
-      timer?.cancel()
-      draftTimer?.cancel()
-    }
+    // A prompt the person sends leaves the box; one a plugin sends leaves their draft where it is.
+    else if (text && e.origin.kind !== 'plugin') await clearDraft($)
     return next(e)
   })
 
@@ -420,11 +438,11 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const text = e.text.trim()
     if (!e.agentId && text && text !== meta) {
-      const isCommand = text.startsWith('/')
       // Estimate the exact text the turn runs on: the last draft may differ (a fill, a recalled entry).
-      if (!isCommand) await refresh($, text)
+      // The band is left alone: it shows the draft in the box, and the box is empty by now.
+      const est = text.startsWith('/') ? null : await estimateOf($, text)
       const u = await $.session.usage()
-      pending = { turnId: e.turnId, usd: u.cost?.usd, snippet: text.replace(/\s+/g, ' ').slice(0, 40), est: isCommand ? null : await read($, pre), steps: 0, ctx }
+      pending = { turnId: e.turnId, usd: u.cost?.usd, snippet: text.replace(/\s+/g, ' ').slice(0, 40), est, steps: 0, ctx }
     }
     if (!e.agentId) meta = undefined
     return next(e)
@@ -511,7 +529,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    const { Box, Text, Button, Svg } = $.ui.resolve(e) as ReturnType<typeof $.ui.resolve> & { Svg?: ElementConstructor<SvgProps> }
+    const { Box, Text, Button, Progress, Svg } = $.ui.resolve(e) as ReturnType<typeof $.ui.resolve> & { Svg?: ElementConstructor<SvgProps> }
     const est = await read($, pre)
     const act = await read($, last)
     const hn = await read($, hint)
@@ -530,6 +548,17 @@ export const register: Register = on => {
     // The terminal draws no Svg: it gets the letters in the logo's purple, and the text grid below.
     const logo = isDesk && Svg ? <Svg source={LOGO} alt="AT" width={18} height={18} /> : <Text color="#7F77DD" bold>AT</Text>
     const pill = (text: string, tone: string) => <Text color={tone} weight="medium">{text}</Text>
+    // What the band is waiting on: Haiku's answer changes the next turn's figures, a running turn the last turn's.
+    // The desktop draws a Progress as words alone, so there the mark is an image; the terminal's is its spinner.
+    const wait = hn === 'pending' ? 'estimating' : e.props.isWorking ? 'turn running' : null
+    const busy = !wait ? null : isDesk && Svg ? (
+      <Box flexDirection="row" gap={1} alignItems="center">
+        <Svg source={spinnerSvg} alt="loading" width={14} height={14} />
+        <Text dimColor>{wait}</Text>
+      </Box>
+    ) : (
+      <Progress label={wait} />
+    )
     // An icon button's label names it for a screen reader; the glyph is what is drawn.
     if (isHid)
       return (
@@ -596,6 +625,7 @@ export const register: Register = on => {
             {!isCmp && eff ? <Text dimColor>{`· ${eff} effort`}</Text> : null}
             {isCmp && chips.width > 1 ? <Svg source={chips.source} alt={`${est?.level ?? ''} task${sug ? ', ' + sug.text : ''}`} width={chips.width} height={20} /> : null}
             {use}
+            {busy}
             {isCmp ? (
               <Box flexDirection="row" gap={1} flexShrink={1}>
                 <Text dimColor>next</Text>
@@ -623,7 +653,7 @@ export const register: Register = on => {
     }
     const preShort = est ? `${kspan(est.lo, est.hi)} ${pc}` : '-'
     const postShort = act ? `${at} ${ac}` : '-'
-    const hintText = hn === 'pending' ? 'thinking…' : hn ? `${hn.kind} · ~${hn.steps} steps · ${hn.level}` : 'waiting for a draft'
+    const hintText = hn === 'pending' ? 'thinking…' : hn && est ? `${hn.kind} · ~${hn.steps} steps · ${hn.level}` : 'waiting for a draft'
     const W = [6, 12, 14, 9]
     const WM = [10, 12, 14, 9]
     return (
@@ -635,6 +665,7 @@ export const register: Register = on => {
           {sug ? pill(sug.text, sug.tone) : null}
           {est ? pill(est.level, LEVEL_COLOR[est.level] ?? 'inactive') : null}
           {use}
+          {busy}
           {isCmp ? (
             <Box flexDirection="row" gap={1} flexShrink={1}>
               <Text dimColor>pre</Text>

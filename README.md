@@ -42,7 +42,8 @@ marketplace with `jakthegr8/jak-turnmeter`, then Add plugin.
 
 ## Using it
 
-Type a draft and the band fills in. The buttons on the band:
+Type a draft and the band fills in. Empty the box, or send the prompt, and the next turn's figures
+clear until you type again. The buttons on the band:
 
 | Button | What it does |
 | --- | --- |
@@ -56,8 +57,11 @@ Type a draft and the band fills in. The buttons on the band:
 Your choice of view, and whether the band is hidden, is kept across sessions. The band follows the
 session's model: change it with `/model` or the model picker and the costs are priced again.
 
+A loading mark shows while the band waits: "estimating" while Haiku sizes the draft, "turn running"
+while a turn runs and the last turn's figures are about to change.
+
 In the desktop app's details view, the Next turn card glows for a moment when its figures change. If
-your system asks for less motion, it does not.
+your system asks for less motion, it does not, and the loading mark stands still.
 
 ## How the estimate works
 
